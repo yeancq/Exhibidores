@@ -137,7 +137,6 @@ const Plus = (p) => <Icon {...p}><path d="M12 5v14M5 12h14"/></Icon>;
 const Trash2 = (p) => <Icon {...p}><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6h16Z"/></Icon>;
 const Users = (p) => <Icon {...p}><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2M17 11a4 4 0 0 0 0-8M23 21v-2a4 4 0 0 0-3-3.87"/></Icon>;
 const CalendarClock = (p) => <Icon {...p}><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><circle cx="16" cy="16" r="3"/><path d="M16 14.8V16l1 .8"/></Icon>;
-const Shuffle = (p) => <Icon {...p}><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></Icon>;
 const Link2 = (p) => <Icon {...p}><path d="M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 1 1 0 10h-2M8 12h8"/></Icon>;
 const AlertTriangle = (p) => <Icon {...p}><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></Icon>;
 const ChevronRight = (p) => <Icon {...p}><path d="m9 18 6-6-6-6"/></Icon>;
@@ -177,212 +176,32 @@ function disponibleParaTurno(p, t) {
   return true;
 }
 
-// Genera los turnos reales (con fecha) de un mes "YYYY-MM" a partir de las plantillas recurrentes.
+// Los turnos de cualquier mes se calculan solos a partir de las plantillas. Cada turno se identifica
+// por "plantilla|fecha", así las asignaciones no dependen de haber "generado" el mes.
 function generarTurnosMes(plantillas, mesStr) {
-  if (!mesStr) return [];
-  const [yearStr, monthStr] = mesStr.split("-");
-  const year = parseInt(yearStr, 10);
-  const month = parseInt(monthStr, 10) - 1;
-  if (Number.isNaN(year) || Number.isNaN(month)) return [];
-  const diasEnMes = new Date(year, month + 1, 0).getDate();
-  const generados = [];
-  for (let dia = 1; dia <= diasEnMes; dia++) {
-    const fechaObj = new Date(year, month, dia);
-    const diaAbrev = DIAS[(fechaObj.getDay() + 6) % 7]; // JS: Dom=0 -> alinear con DIAS (Lun..Dom)
-    const fecha = `${year}-${String(month + 1).padStart(2, "0")}-${String(dia).padStart(2, "0")}`;
-    plantillas.filter((pl) => pl.dia === diaAbrev).forEach((pl) => {
-      generados.push({ id: uid(), plantillaId: pl.id, fecha, dia: diaAbrev, sitio: pl.sitio, inicio: pl.inicio, fin: pl.fin });
+  return construirCeldas(mesStr).filter(Boolean).flatMap((c) => turnosDeFecha(plantillas, c.fecha));
+}
+function diaDeFecha(fecha) {
+  return DIAS[(new Date(fecha + "T00:00:00").getDay() + 6) % 7];
+}
+function turnosDeFecha(plantillas, fecha) {
+  if (!fecha) return [];
+  const dia = diaDeFecha(fecha);
+  return plantillas.filter((pl) => pl.dia === dia)
+    .map((pl) => ({ id: `${pl.id}|${fecha}`, plantillaId: pl.id, fecha, dia, sitio: pl.sitio, inicio: pl.inicio, fin: pl.fin }))
+    .sort((a, b) => a.inicio.localeCompare(b.inicio));
+}
+
+// Convierte los datos de la versión anterior (historial por mes) al formato nuevo.
+function migrarHistorial(historial) {
+  const res = {};
+  Object.values(historial || {}).forEach((m) => {
+    (m?.turnosDelMes || []).forEach((t) => {
+      const pair = m.asignacionManual?.[t.id] || m.asignacion?.resultados?.[t.id]?.pair;
+      if (pair) res[`${t.plantillaId}|${t.fecha}`] = [...pair];
     });
-  }
-  generados.sort((a, b) => a.fecha === b.fecha ? a.inicio.localeCompare(b.inicio) : a.fecha.localeCompare(b.fecha));
-  return generados;
-}
-
-// Preferencia efectiva de una persona para un turno concreto:
-// prioriza la preferencia específica de ese turno; si no hay, usa la preferencia general.
-function obtenerPreferencia(p, plantillaId) {
-  const especifica = p.preferenciasPorTurno && p.preferenciasPorTurno[plantillaId];
-  if (especifica && especifica.partnerId) return especifica;
-  if (p.prefPartnerId) return { partnerId: p.prefPartnerId, tipo: p.prefTipo || "blanda" };
-  return null;
-}
-
-// Calcula, para cada turno, su "rango intercalado" dentro de su propia plantilla (mismo día/sitio/horario
-// que se repite cada semana). En vez de 0,1,2,3,4 (orden cronológico puro) da 0,2,4,1,3 (primero las
-// fechas "pares" del ciclo, luego las "impares"). Esto se usa como desempate al ordenar los turnos:
-// cuando dos o más turnos de la misma plantilla tienen la misma cantidad de gente disponible (lo habitual,
-// porque la disponibilidad se marca por plantilla y no cambia semana a semana), evita que una pareja
-// forzada (p. ej. solo 2 personas disponibles para ese turno) agote su cupo mensual en las primeras
-// semanas consecutivas del mes; en vez de eso, sus turnos quedan repartidos/alternados.
-function calcularRangoIntercalado(turnosDelMes) {
-  const porPlantilla = {};
-  turnosDelMes.forEach((t) => {
-    if (!porPlantilla[t.plantillaId]) porPlantilla[t.plantillaId] = [];
-    porPlantilla[t.plantillaId].push(t);
   });
-  const rango = {};
-  Object.values(porPlantilla).forEach((grupo) => {
-    // grupo ya está en orden cronológico porque turnosDelMes viene ordenado por fecha
-    const pares = [];
-    const impares = [];
-    grupo.forEach((t, idx) => (idx % 2 === 0 ? pares : impares).push(t));
-    [...pares, ...impares].forEach((t, rangoIdx) => { rango[t.id] = rangoIdx; });
-  });
-  return rango;
-}
-
-function assignTurnos(participantes, turnosDelMes, asignacionManual = {}) {
-  const disponibles = (t) => participantes.filter((p) => disponibleParaTurno(p, t));
-  const rangoIntercalado = calcularRangoIntercalado(turnosDelMes);
-
-  const asignadosCount = {};
-  participantes.forEach((p) => (asignadosCount[p.id] = 0));
-  const timeUsado = {};
-  participantes.forEach((p) => (timeUsado[p.id] = new Set()));
-  const fechasAsignadas = {};
-  participantes.forEach((p) => (fechasAsignadas[p.id] = []));
-  const resultados = {};
-
-  // Aplica primero las asignaciones manuales: quedan fijas tal cual las eligió la persona,
-  // y sus dos integrantes se descuentan del cupo mensual y se tienen en cuenta para el
-  // espaciado, igual que si el algoritmo automático los hubiera puesto ahí.
-  const turnosPorId = {};
-  turnosDelMes.forEach((t) => (turnosPorId[t.id] = t));
-  Object.keys(asignacionManual).forEach((turnoId) => {
-    const t = turnosPorId[turnoId];
-    const pair = asignacionManual[turnoId];
-    if (!t || !pair || pair.length !== 2 || !pair[0] || !pair[1]) return;
-    const [id1, id2] = pair;
-    const p1 = participantes.find((p) => p.id === id1);
-    const p2 = participantes.find((p) => p.id === id2);
-    if (!p1 || !p2) return;
-    resultados[t.id] = { pair: [id1, id2], reason: null, manual: true };
-    asignadosCount[id1] = (asignadosCount[id1] || 0) + 1;
-    asignadosCount[id2] = (asignadosCount[id2] || 0) + 1;
-    const tk = timeKey(t);
-    timeUsado[id1].add(tk);
-    timeUsado[id2].add(tk);
-    fechasAsignadas[id1].push(t.fecha);
-    fechasAsignadas[id2].push(t.fecha);
-  });
-
-  const turnosAutomaticos = turnosDelMes.filter((t) => !resultados[t.id]);
-  const orden = [...turnosAutomaticos].sort((a, b) => {
-    const diff = disponibles(a).length - disponibles(b).length;
-    if (diff !== 0) return diff;
-    return rangoIntercalado[a.id] - rangoIntercalado[b.id];
-  });
-
-  // Días totales del mes que se está asignando (para calcular el espaciado ideal de cada persona).
-  const diasEnMes = turnosDelMes.length
-    ? new Date(parseInt(turnosDelMes[0].fecha.slice(0, 4), 10), parseInt(turnosDelMes[0].fecha.slice(5, 7), 10), 0).getDate()
-    : 30;
-
-  // Espaciado ideal en días entre dos turnos de una misma persona, según su máximo mensual.
-  // Ej: máximo 2 -> cada ~15 días; máximo 4 -> cada ~7 días.
-  const espaciadoIdeal = (p) => {
-    const max = p.maxTurnosMes ?? 4;
-    return max > 0 ? diasEnMes / max : diasEnMes;
-  };
-
-  // Qué tan "lista" está una persona para un nuevo turno en esta fecha, según cuándo fue su turno más cercano.
-  // >= 0 favorable (ya pasó su espaciado ideal o es su primer turno); negativo = penaliza asignarla demasiado pronto.
-  const puntajeEspaciado = (p, fecha) => {
-    const fechas = fechasAsignadas[p.id];
-    if (fechas.length === 0) return 0.5;
-    const distanciaMin = Math.min(...fechas.map((f) => Math.abs(diffDias(f, fecha))));
-    const ideal = espaciadoIdeal(p);
-    const ratio = ideal > 0 ? distanciaMin / ideal : 1;
-    if (ratio < 1) return (ratio - 1) * 6; // penalización fuerte por quedar muy seguido
-    return Math.min(ratio - 1, 1) * 0.5; // pequeño extra por haber esperado lo suficiente
-  };
-
-  for (const t of orden) {
-    const tk = timeKey(t);
-    let pool = disponibles(t).filter((p) => !timeUsado[p.id].has(tk) && asignadosCount[p.id] < (p.maxTurnosMes ?? Infinity));
-
-    if (pool.length < 2) {
-      const disponiblesSinLimite = disponibles(t).filter((p) => !timeUsado[p.id].has(tk));
-      const bloqueadoPorLimite = disponiblesSinLimite.length >= 2 && pool.length < disponiblesSinLimite.length;
-      resultados[t.id] = {
-        pair: null,
-        reason: disponiblesSinLimite.length === 0
-          ? "Nadie disponible para este turno."
-          : bloqueadoPorLimite
-            ? "Las personas disponibles ya alcanzaron su máximo de participaciones este mes."
-            : "Solo hay una persona disponible; falta pareja.",
-      };
-      continue;
-    }
-
-    const poolIds = new Set(pool.map((p) => p.id));
-    pool = pool.filter((p) => {
-      const pref = obtenerPreferencia(p, t.plantillaId);
-      if (pref && pref.tipo === "dura") return poolIds.has(pref.partnerId);
-      return true;
-    });
-
-    if (pool.length < 2) {
-      const bloqueado = disponibles(t).find((p) => {
-        const pref = obtenerPreferencia(p, t.plantillaId);
-        return pref && pref.tipo === "dura" && !poolIds.has(pref.partnerId);
-      });
-      resultados[t.id] = {
-        pair: null,
-        reason: bloqueado
-          ? `${bloqueado.nombre} exige trabajar con su pareja fija, pero no coincide en este turno.`
-          : "No hay suficientes personas compatibles.",
-      };
-      continue;
-    }
-
-    let mejor = null;
-    let mejorScore = -Infinity;
-    let hayParSinRestriccionGenero = false;
-    for (let i = 0; i < pool.length; i++) {
-      for (let j = i + 1; j < pool.length; j++) {
-        const a = pool[i], b = pool[j];
-        const prefA = obtenerPreferencia(a, t.plantillaId);
-        const prefB = obtenerPreferencia(b, t.plantillaId);
-        if (prefA && prefA.tipo === "dura" && prefA.partnerId !== b.id) continue;
-        if (prefB && prefB.tipo === "dura" && prefB.partnerId !== a.id) continue;
-        const aQuiereB = prefA && prefA.partnerId === b.id;
-        const bQuiereA = prefB && prefB.partnerId === a.id;
-        const hayPreferenciaEstablecida = aQuiereB || bQuiereA;
-        hayParSinRestriccionGenero = true;
-        // Mismo género entre sí, salvo que haya una preferencia establecida entre ambos
-        // (si alguno no tiene género especificado, no se aplica la restricción).
-        if (!hayPreferenciaEstablecida && a.genero && b.genero && a.genero !== b.genero) continue;
-        let score = 0;
-        if (aQuiereB && bQuiereA) score += 5;
-        else if (aQuiereB || bQuiereA) score += 3;
-        const carga = asignadosCount[a.id] + asignadosCount[b.id];
-        score -= carga * 0.3;
-        score += puntajeEspaciado(a, t.fecha) + puntajeEspaciado(b, t.fecha);
-        if (score > mejorScore) { mejorScore = score; mejor = [a, b]; }
-      }
-    }
-
-    if (!mejor) {
-      resultados[t.id] = {
-        pair: null,
-        reason: hayParSinRestriccionGenero
-          ? "Las personas disponibles son de géneros distintos entre sí y no hay preferencia establecida."
-          : "No se encontró una pareja compatible.",
-      };
-      continue;
-    }
-
-    resultados[t.id] = { pair: [mejor[0].id, mejor[1].id], reason: null };
-    asignadosCount[mejor[0].id]++;
-    asignadosCount[mejor[1].id]++;
-    timeUsado[mejor[0].id].add(tk);
-    timeUsado[mejor[1].id].add(tk);
-    fechasAsignadas[mejor[0].id].push(t.fecha);
-    fechasAsignadas[mejor[1].id].push(t.fecha);
-  }
-
-  return { resultados, asignadosCount };
+  return res;
 }
 
 function AsignadorTurnos() {
@@ -391,11 +210,8 @@ function AsignadorTurnos() {
   const [participantes, setParticipantes] = useState(() => GUARDADO?.participantes || participantesIniciales());
   const [nombreNuevo, setNombreNuevo] = useState("");
   const [mes, setMesState] = useState(() => GUARDADO?.ultimoMes || new Date().toISOString().slice(0, 7));
-  const [historial, setHistorial] = useState(() => GUARDADO?.historial || {});
-  const guardadoDelMes = historial[mes];
-  const [turnosDelMes, setTurnosDelMes] = useState(() => guardadoDelMes?.turnosDelMes || []);
-  const [asignacion, setAsignacion] = useState(() => guardadoDelMes?.asignacion || null);
-  const [asignacionManual, setAsignacionManual] = useState(() => guardadoDelMes?.asignacionManual || {});
+  const [asignaciones, setAsignaciones] = useState(() => GUARDADO?.asignaciones || migrarHistorial(GUARDADO?.historial));
+  const turnosDelMes = useMemo(() => generarTurnosMes(plantillas, mes), [plantillas, mes]);
   const [tema, setTema] = useState(() => GUARDADO?.tema || "oscuro");
   const paleta = tema === "claro" ? TOKENS_CLARO : TOKENS_OSCURO;
   const alternarTema = () => setTema((t) => (t === "oscuro" ? "claro" : "oscuro"));
@@ -404,9 +220,9 @@ function AsignadorTurnos() {
   useEffect(() => {
     try {
       if (typeof localStorage === "undefined") return;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ plantillas, participantes, historial, ultimoMes: mes, tema }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ plantillas, participantes, asignaciones, ultimoMes: mes, tema }));
     } catch (e) { /* almacenamiento no disponible */ }
-  }, [plantillas, participantes, historial, mes, tema]);
+  }, [plantillas, participantes, asignaciones, mes, tema]);
 
   // El área fuera de la tarjeta redondeada (el "gutter" de la página) también sigue el tema activo.
   useEffect(() => {
@@ -414,15 +230,6 @@ function AsignadorTurnos() {
       if (typeof document !== "undefined") document.body.style.background = paleta.pagina;
     } catch (e) { /* no disponible */ }
   }, [paleta.pagina]);
-
-  // Al cambiar de mes, recupera lo que ya estaba grabado para ese mes (si existe).
-  const cambiarMes = (nuevoMes) => {
-    setMesState(nuevoMes);
-    const g = historial[nuevoMes];
-    setTurnosDelMes(g?.turnosDelMes || []);
-    setAsignacion(g?.asignacion || null);
-    setAsignacionManual(g?.asignacionManual || {});
-  };
 
   const addTurno = () => setPlantillas((t) => [...t, { id: uid(), dia: "Lun", sitio: "", inicio: "08:00", fin: "16:00" }]);
   const duplicarTurno = (id) => setPlantillas((t) => {
@@ -432,7 +239,10 @@ function AsignadorTurnos() {
   });
   const updateTurno = (id, field, value) => setPlantillas((t) => t.map((x) => (x.id === id ? { ...x, [field]: value } : x)));
   const removeTurno = (id) => {
+    const usadas = Object.keys(asignaciones).filter((k) => k.startsWith(id + "|"));
+    if (usadas.length && !confirm(`Este turno tiene ${usadas.length} asignación(es). Al eliminarlo se borran. ¿Continuar?`)) return;
     setPlantillas((t) => t.filter((x) => x.id !== id));
+    setAsignaciones((as) => Object.fromEntries(Object.entries(as).filter(([k]) => !k.startsWith(id + "|"))));
     setParticipantes((ps) => ps.map((p) => {
       const disp = { ...p.disponibilidad };
       delete disp[id];
@@ -440,33 +250,6 @@ function AsignadorTurnos() {
       delete fechasPorTurno[id];
       return { ...p, disponibilidad: disp, fechasPorTurno };
     }));
-    setTurnosDelMes((tm) => {
-      const restantes = tm.filter((t) => t.plantillaId !== id);
-      const idsRestantes = new Set(restantes.map((t) => t.id));
-      setAsignacionManual((am) => {
-        const nuevo = {};
-        Object.keys(am).forEach((tid) => { if (idsRestantes.has(tid)) nuevo[tid] = am[tid]; });
-        return nuevo;
-      });
-      return restantes;
-    });
-    setAsignacion(null);
-    setHistorial((h) => {
-      if (!h[mes]) return h;
-      const turnosRestantes = h[mes].turnosDelMes.filter((t) => t.plantillaId !== id);
-      const idsRestantes = new Set(turnosRestantes.map((t) => t.id));
-      const manualRestante = {};
-      Object.keys(h[mes].asignacionManual || {}).forEach((tid) => { if (idsRestantes.has(tid)) manualRestante[tid] = h[mes].asignacionManual[tid]; });
-      return { ...h, [mes]: { turnosDelMes: turnosRestantes, asignacion: null, asignacionManual: manualRestante } };
-    });
-  };
-
-  const generarMes = () => {
-    const nuevos = generarTurnosMes(plantillas, mes);
-    setTurnosDelMes(nuevos);
-    setAsignacion(null);
-    setAsignacionManual({});
-    setHistorial((h) => ({ ...h, [mes]: { turnosDelMes: nuevos, asignacion: null, asignacionManual: {} } }));
   };
 
   const addParticipante = () => {
@@ -474,50 +257,38 @@ function AsignadorTurnos() {
     if (!nombre) return;
     setParticipantes((ps) => [...ps, { id: uid(), nombre, genero: null, disponibilidad: {}, prefPartnerId: null, prefTipo: "blanda", preferenciasPorTurno: {}, fechasPorTurno: {}, ausencias: [], maxTurnosMes: 4 }]);
     setNombreNuevo("");
-    setAsignacion(null);
   };
   const removeParticipante = (id) => {
-    setParticipantes((ps) => ps.filter((p) => p.id !== id).map((p) => {
-      const limpio = p.prefPartnerId === id ? { ...p, prefPartnerId: null } : p;
-      const preferenciasPorTurno = { ...(limpio.preferenciasPorTurno || {}) };
-      let cambio = false;
-      Object.keys(preferenciasPorTurno).forEach((tid) => {
-        if (preferenciasPorTurno[tid]?.partnerId === id) { delete preferenciasPorTurno[tid]; cambio = true; }
-      });
-      return cambio ? { ...limpio, preferenciasPorTurno } : limpio;
-    }));
-    setAsignacion(null);
-    setAsignacionManual((am) => {
-      const nuevo = {};
-      let cambio = false;
-      Object.keys(am).forEach((tid) => {
-        if (am[tid].includes(id)) { cambio = true; return; }
-        nuevo[tid] = am[tid];
-      });
-      return cambio ? nuevo : am;
+    const p = participantes.find((x) => x.id === id);
+    if (!confirm(`¿Eliminar a ${p?.nombre} y sus asignaciones?`)) return;
+    setParticipantes((ps) => ps.filter((x) => x.id !== id));
+    setAsignaciones((as) => Object.fromEntries(Object.entries(as)
+      .map(([k, ids]) => [k, ids.filter((x) => x !== id)])
+      .filter(([, ids]) => ids.length)));
+  };
+  // Añade a la persona (y a su pareja, si se indica) al turno. La asignación es una sola por turno,
+  // por eso aparece a la vez en la ficha de ambos y en el calendario.
+  const asignar = (turnoId, ids) => {
+    setAsignaciones((as) => {
+      const juntos = Array.from(new Set([...(as[turnoId] || []), ...ids]));
+      return juntos.length > 2 ? as : { ...as, [turnoId]: juntos };
+    });
+  };
+  const quitarAsignacion = (turnoId) => {
+    setAsignaciones((as) => {
+      const nuevo = { ...as };
+      delete nuevo[turnoId];
+      return nuevo;
     });
   };
   const toggleDisponibilidad = (participanteId, turnoId) => {
     setParticipantes((ps) => ps.map((p) => (p.id === participanteId
       ? { ...p, disponibilidad: { ...p.disponibilidad, [turnoId]: !p.disponibilidad[turnoId] } }
       : p)));
-    setAsignacion(null);
   };
   const updateParticipante = (id, field, value) => {
     setParticipantes((ps) => ps.map((p) => (p.id === id ? { ...p, [field]: value } : p)));
-    setAsignacion(null);
   };
-  const setPreferenciaTurno = (participanteId, turnoId, partnerId, tipo) => {
-    setParticipantes((ps) => ps.map((p) => {
-      if (p.id !== participanteId) return p;
-      const preferenciasPorTurno = { ...(p.preferenciasPorTurno || {}) };
-      if (!partnerId) delete preferenciasPorTurno[turnoId];
-      else preferenciasPorTurno[turnoId] = { partnerId, tipo: tipo || "blanda" };
-      return { ...p, preferenciasPorTurno };
-    }));
-    setAsignacion(null);
-  };
-
   // Guarda las fechas específicas (dentro de una plantilla recurrente) en las que una persona puede
   // ser asignada. Un array vacío o ausente significa "sin restricción" (disponible todas las semanas,
   // el comportamiento de siempre). No toca ningún otro parámetro de la persona.
@@ -529,12 +300,10 @@ function AsignadorTurnos() {
       else fechasPorTurno[turnoId] = fechas;
       return { ...p, fechasPorTurno };
     }));
-    setAsignacion(null);
   };
 
   const addAusencia = (id) => {
     setParticipantes((ps) => ps.map((p) => (p.id === id ? { ...p, ausencias: [...(p.ausencias || []), { desde: "", hasta: "" }] } : p)));
-    setAsignacion(null);
   };
   const updateAusencia = (id, idx, field, value) => {
     setParticipantes((ps) => ps.map((p) => {
@@ -542,34 +311,12 @@ function AsignadorTurnos() {
       const ausencias = p.ausencias.map((a, i) => (i === idx ? { ...a, [field]: value } : a));
       return { ...p, ausencias };
     }));
-    setAsignacion(null);
   };
   const removeAusencia = (id, idx) => {
     setParticipantes((ps) => ps.map((p) => {
       if (p.id !== id) return p;
       return { ...p, ausencias: p.ausencias.filter((_, i) => i !== idx) };
     }));
-    setAsignacion(null);
-  };
-
-  const generar = () => {
-    const { resultados, asignadosCount } = assignTurnos(participantes, turnosDelMes, asignacionManual);
-    const nuevaAsignacion = { resultados, asignadosCount };
-    setAsignacion(nuevaAsignacion);
-    setHistorial((h) => ({ ...h, [mes]: { turnosDelMes, asignacion: nuevaAsignacion, asignacionManual } }));
-  };
-
-  // Fija (o quita, si pair es null) la pareja manual de un turno concreto. Esta asignación
-  // queda "protegida": se muestra de inmediato y, al pulsar "Generar asignación", el algoritmo
-  // automático la respeta y solo rellena el resto de turnos a su alrededor.
-  const setManual = (turnoId, pair) => {
-    setAsignacionManual((am) => {
-      const nuevo = { ...am };
-      if (!pair) delete nuevo[turnoId];
-      else nuevo[turnoId] = pair;
-      setHistorial((h) => ({ ...h, [mes]: { turnosDelMes, asignacion, asignacionManual: nuevo } }));
-      return nuevo;
-    });
   };
 
   const porDia = useMemo(() => {
@@ -580,25 +327,13 @@ function AsignadorTurnos() {
   }, [plantillas]);
 
   const nombreDe = (id) => participantes.find((p) => p.id === id)?.nombre || "?";
-  const cubiertos = turnosDelMes.filter((t) => asignacionManual[t.id] || asignacion?.resultados[t.id]?.pair).length;
-
-  const reiniciarTodo = () => {
-    if (!confirm("Esto borra todos los datos guardados en este navegador (plantillas, participantes e historial de asignaciones). ¿Continuar?")) return;
-    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-    setPlantillas(PLANTILLAS_INICIALES);
-    setParticipantes(participantesIniciales());
-    setHistorial({});
-    setTurnosDelMes([]);
-    setAsignacion(null);
-  };
-
   // --- Respaldo: exportar todo el estado a un .json descargable, e importarlo de vuelta ---
   const exportarRespaldo = () => {
     const datos = {
       tipo: "asignador-turnos-respaldo",
-      version: 1,
+      version: 2,
       exportadoEl: new Date().toISOString(),
-      plantillas, participantes, historial, ultimoMes: mes,
+      plantillas, participantes, asignaciones, ultimoMes: mes,
     };
     const blob = new Blob([JSON.stringify(datos, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -631,15 +366,11 @@ function AsignadorTurnos() {
         alert("Ese archivo no parece ser un respaldo de esta app.");
         return;
       }
-      if (!confirm("Esto reemplaza los turnos, participantes e historial actuales de este dispositivo por los del respaldo. ¿Continuar?")) return;
+      if (!confirm("Esto reemplaza los turnos, participantes y asignaciones actuales de este dispositivo por los del respaldo. ¿Continuar?")) return;
       setPlantillas(datos.plantillas);
       setParticipantes(datos.participantes);
-      setHistorial(datos.historial || {});
-      const mesRestaurado = datos.ultimoMes || new Date().toISOString().slice(0, 7);
-      setMesState(mesRestaurado);
-      const g = (datos.historial || {})[mesRestaurado];
-      setTurnosDelMes(g?.turnosDelMes || []);
-      setAsignacion(g?.asignacion || null);
+      setAsignaciones(datos.asignaciones || migrarHistorial(datos.historial));
+      setMesState(datos.ultimoMes || new Date().toISOString().slice(0, 7));
       alert("Respaldo importado correctamente.");
     };
     reader.onerror = () => alert("No se pudo leer el archivo.");
@@ -677,7 +408,7 @@ function AsignadorTurnos() {
       <div style={{ padding: "20px 24px 16px", borderBottom: `1px solid ${tokens.border}`, background: tokens.surface, display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "12px" }}>
         <div>
           <div className="at-display" style={{ fontSize: "20px", fontWeight: 700, letterSpacing: "-0.01em" }}>Asignador de turnos</div>
-          <div style={{ fontSize: "12.5px", color: tokens.muted, marginTop: "2px" }}>Turnos en pareja · disponibilidad y preferencias</div>
+          <div style={{ fontSize: "12.5px", color: tokens.muted, marginTop: "2px" }}>Turnos en pareja · participantes y calendario</div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
           <button className="at-btn" onClick={alternarTema} title={tema === "oscuro" ? "Cambiar a modo claro" : "Cambiar a modo oscuro"} style={{
@@ -702,12 +433,6 @@ function AsignadorTurnos() {
           }}>
             <Download size={12} /> Exportar respaldo
           </button>
-          <button className="at-btn" onClick={reiniciarTodo} title="Borrar todos los datos guardados en este navegador" style={{
-            background: "transparent", border: `1px solid ${tokens.border}`, borderRadius: "6px",
-            padding: "6px 10px", color: tokens.muted, fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap",
-          }}>
-            Reiniciar datos
-          </button>
         </div>
       </div>
 
@@ -715,7 +440,6 @@ function AsignadorTurnos() {
         {[
           { id: "plantillas", label: "Plantillas", icon: CalendarClock },
           { id: "participantes", label: "Participantes", icon: Users },
-          { id: "asignacion", label: "Asignación", icon: Shuffle },
           { id: "calendario", label: "Calendario", icon: CalendarX },
         ].map((t) => {
           const IconC = t.icon;
@@ -740,22 +464,16 @@ function AsignadorTurnos() {
         )}
         {tab === "participantes" && (
           <ParticipantesTab
-            participantes={participantes} turnos={plantillas} porDia={porDia} mes={mes}
+            participantes={participantes} turnos={plantillas} porDia={porDia} mes={mes} setMes={setMesState}
             nombreNuevo={nombreNuevo} setNombreNuevo={setNombreNuevo}
             addParticipante={addParticipante} removeParticipante={removeParticipante}
             toggleDisponibilidad={toggleDisponibilidad} updateParticipante={updateParticipante}
-            setPreferenciaTurno={setPreferenciaTurno} setFechasTurno={setFechasTurno}
+            asignaciones={asignaciones} asignar={asignar} quitarAsignacion={quitarAsignacion} nombreDe={nombreDe} setFechasTurno={setFechasTurno}
             addAusencia={addAusencia} updateAusencia={updateAusencia} removeAusencia={removeAusencia}
           />
         )}
-        {tab === "asignacion" && (
-          <AsignacionTab plantillas={plantillas} participantes={participantes}
-            mes={mes} setMes={cambiarMes} turnosDelMes={turnosDelMes} generarMes={generarMes}
-            asignacion={asignacion} generar={generar} nombreDe={nombreDe} cubiertos={cubiertos}
-            asignacionManual={asignacionManual} setManual={setManual} />
-        )}
         {tab === "calendario" && (
-          <CalendarioTab mes={mes} setMes={cambiarMes} turnosDelMes={turnosDelMes} asignacion={asignacion} nombreDe={nombreDe} historial={historial} asignacionManual={asignacionManual} />
+          <CalendarioTab mes={mes} setMes={setMesState} turnosDelMes={turnosDelMes} asignaciones={asignaciones} nombreDe={nombreDe} />
         )}
       </div>
     </div>
@@ -767,7 +485,7 @@ function TurnosTab({ turnos, addTurno, updateTurno, removeTurno, duplicarTurno }
     <div>
       <div style={{ fontSize: "12.5px", color: tokens.muted, marginBottom: "14px", lineHeight: 1.5 }}>
         Define los turnos recurrentes: día de la semana, sitio y horario. Cada turno se cubre con dos personas.
-        Estas plantillas se repiten todas las semanas — en la pestaña Asignación las conviertes en fechas concretas de un mes.
+        Estas plantillas se repiten todas las semanas — los turnos de cada mes aparecen solos en el calendario.
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
         <div style={{ display: "grid", gridTemplateColumns: "90px 1fr 100px 100px 32px", gap: "8px", padding: "0 10px", fontSize: "11px", color: tokens.muted, textTransform: "uppercase", letterSpacing: "0.04em" }}>
@@ -798,7 +516,7 @@ function TurnosTab({ turnos, addTurno, updateTurno, removeTurno, duplicarTurno }
 }
 
 function normalizarTexto(s) {
-  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 }
 
 // Pequeño calendario mensual para elegir, dentro de una plantilla recurrente (p. ej. "Sáb 11:00–13:00"),
@@ -870,16 +588,31 @@ function SelectorFechasTurno({ turnoDia, fechasSeleccionadas, onChange, mesInici
   );
 }
 
-function ParticipantesTab({ participantes, turnos, porDia, mes, nombreNuevo, setNombreNuevo, addParticipante, removeParticipante, toggleDisponibilidad, updateParticipante, setPreferenciaTurno, setFechasTurno, addAusencia, updateAusencia, removeAusencia }) {
+function ParticipantesTab({ participantes, turnos, porDia, mes, setMes, nombreNuevo, setNombreNuevo, addParticipante, removeParticipante, toggleDisponibilidad, updateParticipante, asignaciones, asignar, quitarAsignacion, nombreDe, setFechasTurno, addAusencia, updateAusencia, removeAusencia }) {
   const [fechasAbiertoPara, setFechasAbiertoPara] = useState(null); // `${participanteId}:${turnoId}` o null
   const [busqueda, setBusqueda] = useState("");
+  const [datosAbiertoPara, setDatosAbiertoPara] = useState(null);
   const busquedaNorm = normalizarTexto(busqueda.trim());
   const participantesFiltrados = busquedaNorm
     ? participantes.filter((p) => normalizarTexto(p.nombre).includes(busquedaNorm))
     : participantes;
+  const [anio, numMes] = mes.split("-");
+  const anioActual = new Date().getFullYear();
+  const anios = Array.from(new Set([...Array.from({ length: 7 }, (_, i) => anioActual - 1 + i), Number(anio)])).sort();
 
   return (
     <div>
+      <div style={{ display: "flex", gap: "8px", alignItems: "center", marginBottom: "12px", flexWrap: "wrap" }}>
+        <span style={{ fontSize: "12px", color: tokens.muted }}>Mes:</span>
+        <select className="at-select" aria-label="Mes" value={numMes} onChange={(e) => setMes(`${anio}-${e.target.value}`)}>
+          {MESES_LARGO.map((nombre, i) => (
+            <option key={nombre} value={String(i + 1).padStart(2, "0")}>{nombre[0].toUpperCase() + nombre.slice(1)}</option>
+          ))}
+        </select>
+        <select className="at-select" aria-label="Año" value={anio} onChange={(e) => setMes(`${e.target.value}-${numMes}`)}>
+          {anios.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+      </div>
       <div style={{ display: "flex", gap: "8px", marginBottom: "10px" }}>
         <input className="at-input" style={{ flex: 1 }} placeholder="Nombre del participante" value={nombreNuevo}
           onChange={(e) => setNombreNuevo(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addParticipante()} />
@@ -947,6 +680,15 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, nombreNuevo, set
               </button>
             </div>
 
+            <AsignacionesPersona key={mes} mes={mes} p={p} participantes={participantes} plantillas={turnos} asignaciones={asignaciones}
+              asignar={asignar} quitarAsignacion={quitarAsignacion} nombreDe={nombreDe} />
+
+            <button className="at-btn" onClick={() => setDatosAbiertoPara(datosAbiertoPara === p.id ? null : p.id)} style={{ background: "transparent", border: "none", padding: 0, color: tokens.muted, fontSize: "11.5px", textDecoration: "underline" }}>
+              {datosAbiertoPara === p.id ? "Ocultar datos y ausencias" : "Datos, disponibilidad y ausencias"}
+            </button>
+
+            {datosAbiertoPara === p.id && (
+            <div style={{ marginTop: "12px" }}>
             <div style={{ display: "flex", gap: "8px", alignItems: "center", marginBottom: "12px", flexWrap: "wrap" }}>
               <span style={{ fontSize: "11.5px", color: tokens.muted }}>Género:</span>
               <select className="at-select" value={p.genero || ""} onChange={(e) => updateParticipante(p.id, "genero", e.target.value || null)}>
@@ -954,20 +696,6 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, nombreNuevo, set
                 <option value="H">Hombre</option>
                 <option value="M">Mujer</option>
               </select>
-            </div>
-
-            <div style={{ display: "flex", gap: "8px", alignItems: "center", marginBottom: "12px", flexWrap: "wrap" }}>
-              <span style={{ fontSize: "11.5px", color: tokens.muted }}>Preferencia general (se usa si no hay una específica por turno):</span>
-              <select className="at-select" value={p.prefPartnerId || ""} onChange={(e) => updateParticipante(p.id, "prefPartnerId", e.target.value || null)}>
-                <option value="">Sin preferencia</option>
-                {participantes.filter((x) => x.id !== p.id).map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-              </select>
-              {p.prefPartnerId && (
-                <select className="at-select" value={p.prefTipo} onChange={(e) => updateParticipante(p.id, "prefTipo", e.target.value)}>
-                  <option value="blanda">Preferencia (blanda)</option>
-                  <option value="dura">Obligatorio (dura)</option>
-                </select>
-              )}
             </div>
 
             <div style={{ display: "flex", gap: "8px", alignItems: "center", marginBottom: "12px", flexWrap: "wrap" }}>
@@ -982,7 +710,7 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, nombreNuevo, set
             {turnos.length > 0 && (
               <div style={{ marginBottom: "12px" }}>
                 <div style={{ fontSize: "11.5px", color: tokens.muted, marginBottom: "6px" }}>
-                  Disponibilidad y preferencia específica por turno
+                  Disponibilidad por turno
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                   {DIAS.filter((d) => porDia[d]?.length).map((d) => (
@@ -991,7 +719,6 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, nombreNuevo, set
                       <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "3px" }}>
                         {porDia[d].map((t) => {
                           const on = !!p.disponibilidad[t.id];
-                          const pref = p.preferenciasPorTurno && p.preferenciasPorTurno[t.id];
                           const fechasEspecificas = (p.fechasPorTurno && p.fechasPorTurno[t.id]) || [];
                           const claveAbierto = `${p.id}:${t.id}`;
                           const abierto = fechasAbiertoPara === claveAbierto;
@@ -1008,21 +735,6 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, nombreNuevo, set
                                 </div>
                                 {on && (
                                   <>
-                                    <span style={{ fontSize: "10px", color: tokens.muted }}>con</span>
-                                    <select className="at-select" style={{ fontSize: "10.5px", padding: "3px 6px" }}
-                                      value={pref?.partnerId || ""}
-                                      onChange={(e) => setPreferenciaTurno(p.id, t.id, e.target.value || null, pref?.tipo || "blanda")}>
-                                      <option value="">General (sin preferencia específica aquí)</option>
-                                      {participantes.filter((x) => x.id !== p.id).map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-                                    </select>
-                                    {pref?.partnerId && (
-                                      <select className="at-select" style={{ fontSize: "10.5px", padding: "3px 6px" }}
-                                        value={pref.tipo}
-                                        onChange={(e) => setPreferenciaTurno(p.id, t.id, pref.partnerId, e.target.value)}>
-                                        <option value="blanda">Preferencia</option>
-                                        <option value="dura">Obligatorio</option>
-                                      </select>
-                                    )}
                                     <button className="at-btn at-mono" onClick={() => setFechasAbiertoPara(abierto ? null : claveAbierto)} title="Elegir fechas específicas para este turno" style={{
                                       display: "flex", alignItems: "center", gap: "4px",
                                       background: fechasEspecificas.length ? "rgba(226,166,63,0.15)" : "transparent",
@@ -1074,6 +786,8 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, nombreNuevo, set
                 <Plus size={12} /> Añadir periodo de ausencia
               </button>
             </div>
+            </div>
+            )}
           </div>
           );
         })}
@@ -1088,190 +802,107 @@ function formatFechaLarga(fecha, dia) {
   return `${dia} ${d}/${m}/${y}`;
 }
 
-// Pequeño formulario para fijar a mano la pareja de un turno concreto. Se usa dentro de
-// AsignacionTab, tanto para crear una asignación manual nueva como para editar/quitar una existente.
-function EditorAsignacionManual({ participantes, pairInicial, onGuardar, onQuitar, onCancelar }) {
-  const [id1, setId1] = useState(pairInicial?.[0] || "");
-  const [id2, setId2] = useState(pairInicial?.[1] || "");
-  const valido = id1 && id2 && id1 !== id2;
+// Asignaciones de una persona: lista las que tiene y permite añadir otra. En cuanto están elegidos
+// fecha, turno y pareja, se guarda sola.
+function AsignacionesPersona({ mes, p, participantes, plantillas, asignaciones, asignar, quitarAsignacion, nombreDe }) {
+  const [abierto, setAbierto] = useState(false);
+  const [fecha, setFecha] = useState("");
+  const [turnoId, setTurnoId] = useState("");
+  const [aviso, setAviso] = useState("");
+
+  const mias = Object.entries(asignaciones)
+    .filter(([, ids]) => ids.includes(p.id))
+    .map(([id]) => turnosDeFecha(plantillas, id.split("|")[1]).find((t) => t.id === id))
+    .filter((t) => t && t.fecha.startsWith(mes))
+    .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.inicio.localeCompare(b.inicio));
+
+  const fechasDelMes = Array.from(new Set(generarTurnosMes(plantillas, mes).map((t) => t.fecha)));
+  const opciones = turnosDeFecha(plantillas, fecha);
+  const turno = opciones.find((t) => t.id === turnoId);
+  const enTurno = turno ? asignaciones[turno.id] || [] : [];
+  const otros = enTurno.filter((id) => id !== p.id);
+
+  // Motivo por el que alguien no puede ir a este turno (o "" si puede).
+  const impedimento = (persona) => {
+    if (estaAusenteEnFecha(persona, turno.fecha)) return "ausente";
+    const choque = opciones.some((t) => t.id !== turno.id && t.inicio < turno.fin && turno.inicio < t.fin
+      && (asignaciones[t.id] || []).includes(persona.id));
+    return choque ? "ya tiene otro turno a esa hora" : "";
+  };
+  const yaLleno = turno && (enTurno.length >= 2);
+  const miImpedimento = turno && !enTurno.includes(p.id) ? impedimento(p) : "";
+
+  const guardar = (parejaId) => {
+    const ids = parejaId === "sola" ? [p.id] : [p.id, parejaId];
+    asignar(turno.id, ids);
+    const delMes = (id) => Object.entries(asignaciones)
+      .filter(([k, v]) => k !== turno.id && k.split("|")[1].slice(0, 7) === turno.fecha.slice(0, 7) && v.includes(id)).length + 1;
+    const excedidos = ids.map((id) => participantes.find((x) => x.id === id))
+      .filter((x) => x && delMes(x.id) > (x.maxTurnosMes ?? 4)).map((x) => x.nombre);
+    setAviso(excedidos.length ? `Guardado. Ojo: supera su máximo mensual: ${excedidos.join(", ")}.` : "Guardado.");
+    setFecha(""); setTurnoId("");
+  };
 
   return (
-    <div style={{
-      display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap",
-      padding: "10px", borderRadius: "6px", background: tokens.surfaceAlt, border: `1px solid ${tokens.border}`,
-    }}>
-      <select className="at-select" style={{ fontSize: "11.5px" }} value={id1} onChange={(e) => setId1(e.target.value)}>
-        <option value="">Persona 1</option>
-        {participantes.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
-      </select>
-      <Link2 size={13} color={tokens.muted} />
-      <select className="at-select" style={{ fontSize: "11.5px" }} value={id2} onChange={(e) => setId2(e.target.value)}>
-        <option value="">Persona 2</option>
-        {participantes.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
-      </select>
-      <button className="at-btn" onClick={() => valido && onGuardar([id1, id2])} disabled={!valido} style={{
-        background: valido ? tokens.accent : tokens.border, border: "none", borderRadius: "6px",
-        padding: "6px 12px", color: valido ? "#1a1206" : tokens.muted, fontSize: "11.5px", fontWeight: 700,
-        cursor: valido ? "pointer" : "not-allowed",
-      }}>
-        Guardar
-      </button>
-      {onQuitar && (
-        <button className="at-btn" onClick={onQuitar} style={{ background: "transparent", border: "none", color: tokens.warn, fontSize: "11.5px", cursor: "pointer", textDecoration: "underline", padding: 0 }}>
-          Quitar asignación manual
-        </button>
-      )}
-      <button className="at-btn" onClick={onCancelar} style={{ background: "transparent", border: "none", color: tokens.muted, fontSize: "11.5px", cursor: "pointer", padding: 0, marginLeft: "auto" }}>
-        Cancelar
-      </button>
-      {id1 && id2 && id1 === id2 && (
-        <div style={{ width: "100%", fontSize: "10.5px", color: tokens.warn }}>Elige dos personas distintas.</div>
-      )}
-    </div>
-  );
-}
-
-function AsignacionTab({ plantillas, participantes, mes, setMes, turnosDelMes, generarMes, asignacion, generar, nombreDe, cubiertos, asignacionManual, setManual }) {
-  const puedeGenerarMes = plantillas.length > 0 && !!mes;
-  const puedeAsignar = turnosDelMes.length > 0 && participantes.length >= 2;
-  const [editandoId, setEditandoId] = useState(null); // id del turno cuyo editor manual está abierto
-
-  const porFecha = useMemo(() => {
-    const map = {};
-    turnosDelMes.forEach((t) => {
-      if (!map[t.fecha]) map[t.fecha] = [];
-      map[t.fecha].push(t);
-    });
-    return map;
-  }, [turnosDelMes]);
-  const fechasOrdenadas = Object.keys(porFecha).sort();
-
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "flex-end", gap: "10px", marginBottom: "10px", flexWrap: "wrap" }}>
-        <div>
-          <div style={{ fontSize: "11px", color: tokens.muted, marginBottom: "4px" }}>Mes a programar</div>
-          <input className="at-input at-mono" type="month" value={mes} onChange={(e) => setMes(e.target.value)} />
-        </div>
-        <button className="at-btn" onClick={generarMes} disabled={!puedeGenerarMes} style={{
-          display: "flex", alignItems: "center", gap: "6px",
-          background: puedeGenerarMes ? tokens.accent2 : tokens.surfaceAlt, border: "none", borderRadius: "8px",
-          padding: "9px 16px", color: puedeGenerarMes ? "#04211d" : tokens.muted, fontSize: "13px", fontWeight: 700,
-          cursor: puedeGenerarMes ? "pointer" : "not-allowed",
-        }}>
-          <CalendarClock size={14} /> Generar turnos de este mes
-        </button>
-        <div style={{ fontSize: "11.5px", color: tokens.muted, paddingBottom: "9px" }}>
-          {turnosDelMes.length > 0 ? `${turnosDelMes.length} turnos generados` : "Aún no has generado los turnos de este mes"}
-        </div>
-      </div>
-
-      {plantillas.length === 0 && (
-        <div style={{ display: "flex", gap: "8px", alignItems: "center", color: tokens.warn, fontSize: "12.5px", margin: "10px 0" }}>
-          <AlertTriangle size={14} /> Primero define al menos una plantilla de turno recurrente en la pestaña Plantillas.
-        </div>
-      )}
-
-      <div style={{ height: "1px", background: tokens.border, margin: "16px 0 18px" }} />
-
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "10px" }}>
-        <div style={{ fontSize: "12.5px", color: tokens.muted }}>
-          {turnosDelMes.length > 0
-            ? `${cubiertos} de ${turnosDelMes.length} turnos cubiertos`
-            : "Genera la asignación con los turnos del mes."}
-        </div>
-        <button className="at-btn" onClick={generar} disabled={!puedeAsignar} style={{
-          display: "flex", alignItems: "center", gap: "6px",
-          background: puedeAsignar ? tokens.accent : tokens.surfaceAlt, border: "none", borderRadius: "8px",
-          padding: "9px 16px", color: puedeAsignar ? "#1a1206" : tokens.muted, fontSize: "13px", fontWeight: 700,
-          cursor: puedeAsignar ? "pointer" : "not-allowed",
-        }}>
-          <Shuffle size={14} /> Generar asignación
-        </button>
-      </div>
-
-      {!puedeAsignar && (
-        <div style={{ color: tokens.muted, fontSize: "13px" }}>Necesitas turnos generados para este mes y al menos dos participantes con disponibilidad cargada.</div>
-      )}
-
-      <div style={{ color: tokens.muted, fontSize: "11.5px", marginBottom: "14px", lineHeight: 1.5 }}>
-        Nota: si alguien tiene un periodo de ausencia que cubre la fecha exacta de un turno, no se le asigna ese turno.
-        El sistema también intenta repartir las participaciones de cada persona de forma pareja a lo largo del mes
-        (por ejemplo, si su máximo es 2, procura separarlas ~15 días; si es 4, procura una por semana).
-        También puedes fijar la pareja de un turno a mano con "Asignar manualmente": esa pareja queda protegida
-        y "Generar asignación" solo completa automáticamente el resto de turnos alrededor de ella.
-      </div>
-
-      {fechasOrdenadas.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-          {fechasOrdenadas.map((fecha) => (
-            <div key={fecha}>
-              <div className="at-mono" style={{ fontSize: "11px", color: tokens.muted, marginBottom: "8px", letterSpacing: "0.05em" }}>
-                {formatFechaLarga(fecha, porFecha[fecha][0].dia).toUpperCase()}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                {porFecha[fecha].map((t) => {
-                  const r = asignacion ? asignacion.resultados[t.id] : null;
-                  const pairManual = asignacionManual[t.id] || null;
-                  const pairEfectivo = pairManual || r?.pair || null;
-                  const esManual = !!pairManual;
-                  const editando = editandoId === t.id;
-                  return (
-                    <div key={t.id} style={{
-                      display: "flex", flexDirection: "column", gap: "8px", padding: "10px 14px", borderRadius: "8px",
-                      border: `1px solid ${pairEfectivo ? (esManual ? tokens.accent : tokens.border) : asignacion ? "rgba(217,97,79,0.4)" : tokens.border}`,
-                      background: pairEfectivo ? tokens.surface : asignacion ? "rgba(217,97,79,0.06)" : tokens.surface,
-                    }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-                        <div className="at-mono" style={{ fontSize: "11px", color: tokens.accent2, background: tokens.surfaceAlt, padding: "4px 8px", borderRadius: "5px", whiteSpace: "nowrap" }}>
-                          {t.sitio || "Sitio"} · {t.inicio}–{t.fin}
-                        </div>
-                        <ChevronRight size={13} color={tokens.muted} />
-                        {!pairEfectivo ? (
-                          asignacion ? (
-                            <div style={{ display: "flex", alignItems: "center", gap: "6px", color: tokens.warn, fontSize: "12.5px" }}>
-                              <AlertTriangle size={13} />{r?.reason || "Sin asignar"}
-                            </div>
-                          ) : (
-                            <span style={{ fontSize: "12.5px", color: tokens.muted }}>Sin asignar todavía</span>
-                          )
-                        ) : (
-                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <span style={{ fontSize: "13.5px", fontWeight: 600 }}>{nombreDe(pairEfectivo[0])}</span>
-                            <Link2 size={13} color={tokens.accent} />
-                            <span style={{ fontSize: "13.5px", fontWeight: 600 }}>{nombreDe(pairEfectivo[1])}</span>
-                            {esManual && (
-                              <span className="at-mono" style={{ fontSize: "9.5px", fontWeight: 700, color: tokens.accent, background: "rgba(226,166,63,0.15)", padding: "2px 7px", borderRadius: "20px" }}>
-                                MANUAL
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        <button className="at-btn at-mono" onClick={() => setEditandoId(editando ? null : t.id)} style={{
-                          marginLeft: "auto", display: "flex", alignItems: "center", gap: "4px",
-                          background: "transparent", border: `1px solid ${tokens.border}`, borderRadius: "5px",
-                          padding: "4px 8px", fontSize: "10.5px", color: tokens.muted, cursor: "pointer", whiteSpace: "nowrap",
-                        }}>
-                          {esManual ? "Editar manual" : "Asignar manualmente"}
-                        </button>
-                      </div>
-                      {editando && (
-                        <EditorAsignacionManual
-                          participantes={participantes}
-                          pairInicial={pairManual}
-                          onGuardar={(pair) => { setManual(t.id, pair); setEditandoId(null); }}
-                          onQuitar={esManual ? () => { setManual(t.id, null); setEditandoId(null); } : null}
-                          onCancelar={() => setEditandoId(null)}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+    <div style={{ marginBottom: "12px" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+        {mias.map((t) => {
+          const pareja = asignaciones[t.id].filter((id) => id !== p.id);
+          return (
+            <div key={t.id} style={{ display: "flex", gap: "8px", alignItems: "center", fontSize: "12px", padding: "5px 8px", borderRadius: "6px", background: tokens.surfaceAlt }}>
+              <span style={{ flex: 1 }}>
+                {formatFechaLarga(t.fecha, t.dia)} · {t.inicio}–{t.fin} · {t.sitio || "Sitio"} ·{" "}
+                <strong>{pareja.length ? `con ${nombreDe(pareja[0])}` : "falta pareja"}</strong>
+              </span>
+              <button className="at-btn" title="Quitar asignación" onClick={() => {
+                if (confirm(`¿Quitar la asignación de ${asignaciones[t.id].map(nombreDe).join(" y ")} del ${formatFechaLarga(t.fecha, t.dia)}?`)) quitarAsignacion(t.id);
+              }} style={{ background: "transparent", border: "none", color: tokens.warn, display: "flex" }}>
+                <Trash2 size={13} />
+              </button>
             </div>
-          ))}
+          );
+        })}
+      </div>
+
+      <button className="at-btn" onClick={() => { setAbierto(!abierto); setAviso(""); }} style={{ margin: "6px 0", display: "flex", alignItems: "center", gap: "6px", background: tokens.surfaceAlt, border: `1px dashed ${tokens.border}`, borderRadius: "6px", padding: "6px 10px", color: tokens.accent, fontSize: "12px", fontWeight: 600 }}>
+        <Plus size={12} /> {abierto ? "Cerrar" : "Añadir asignación"}
+      </button>
+
+      {abierto && (
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          <select className="at-select" value={fecha} onChange={(e) => { setFecha(e.target.value); setTurnoId(""); setAviso(""); }}>
+            <option value="">Elige fecha</option>
+            {fechasDelMes.map((f) => <option key={f} value={f}>{diaDeFecha(f)} {Number(f.slice(8))} de {formatMesLargo(mes)}</option>)}
+          </select>
+          {opciones.length > 0 && (
+            <select className="at-select" style={{ maxWidth: "100%" }} value={turnoId} onChange={(e) => { setTurnoId(e.target.value); setAviso(""); }}>
+              <option value="">{diaDeFecha(fecha)}: elige turno</option>
+              {opciones.map((t) => (
+                <option key={t.id} value={t.id}>{t.inicio}–{t.fin} · {t.sitio || "Sitio"}{(asignaciones[t.id] || []).length >= 2 ? " (completo)" : ""}</option>
+              ))}
+            </select>
+          )}
+          {turno && yaLleno && (
+            <span style={{ fontSize: "12px", color: tokens.warn }}>
+              Turno completo: {enTurno.map(nombreDe).join(" y ")}.
+            </span>
+          )}
+          {miImpedimento && !yaLleno && (
+            <span style={{ fontSize: "12px", color: tokens.warn }}>{p.nombre}: {miImpedimento}.</span>
+          )}
+          {turno && !yaLleno && !miImpedimento && (
+            <select className="at-select" style={{ maxWidth: "100%" }} value="" onChange={(e) => e.target.value && guardar(e.target.value)}>
+              <option value="">Elige pareja</option>
+              {otros.length === 0 && <option value="sola">Sin pareja todavía</option>}
+              {participantes.filter((x) => x.id !== p.id && (otros.length === 0 || otros.includes(x.id))).map((x) => {
+                const motivo = otros.includes(x.id) ? "" : impedimento(x);
+                return <option key={x.id} value={x.id} disabled={!!motivo}>{x.nombre}{motivo ? ` (${motivo})` : ""}</option>;
+              })}
+            </select>
+          )}
         </div>
       )}
+      {aviso && <div style={{ fontSize: "11.5px", color: tokens.accent2 }}>{aviso}</div>}
     </div>
   );
 }
@@ -1294,25 +925,23 @@ function construirCeldas(mesStr) {
   return celdas;
 }
 
-// Construye y descarga un archivo .xlsx con el mismo aspecto que la pestaña Calendario de la app:
-// una cuadrícula de semanas (filas) x días (columnas), con el número de cada día y, debajo, los turnos
-// de esa fecha coloreados según su estado (verde = asignado, rojo = sin asignar, gris = pendiente).
-async function exportarCalendarioExcel(mes, turnosDelMes, asignacion, nombreDe, asignacionManual = {}) {
-  if (!window.ExcelJS) {
-    alert("No se pudo cargar el motor de Excel (revisa tu conexión a internet) e inténtalo de nuevo.");
-    return;
-  }
+// Paletas del Excel (ARGB). La hoja clara usa tonos de texto MÁS OSCUROS que antes para que
+// sitios, horarios y nombres se lean con mucho contraste; la hoja oscura usa un fondo muy oscuro
+// con texto claro.
+const EXCEL_PALETA_CLARA = {
+  fondo: "FFFFFFFF", cabecera: "FFDDE3EA", titulo: "FFE9EDF2", borde: "FF9AA5B4",
+  texto: "FF05080C", muted: "FF2E3642", accent: "FF7A4B05", ok: "FF0A5A4E", warn: "FF8F1F10",
+};
+const EXCEL_PALETA_OSCURA = {
+  fondo: "FF0B0D11", cabecera: "FF1F2631", titulo: "FF12151B", borde: "FF3A4356",
+  texto: "FFF5F7FA", muted: "FFB4BCCA", accent: "FFF2B84B", ok: "FF5FD0C1", warn: "FFF0806E",
+};
 
-  const COLOR_FONDO = "FFFFFFFF";
-  const COLOR_CABECERA = "FFEEF1F5";
-  const COLOR_TITULO = "FFF4F5F7";
-  const COLOR_BORDE = "FFD7DCE3";
-  const COLOR_TEXTO = "FF1B2027";
-  const COLOR_MUTED = "FF5B6472";
-  const COLOR_ACCENT = "FFB3791E";
-  const COLOR_OK = "FF1F8F80";
-  const COLOR_WARN = "FFC94A39";
+// Tamaños de letra del Excel (más grandes que antes: sitio y horario pasaron de 9 a 13).
+const EXCEL_TAM = { titulo: 16, cabeceraDia: 12, numeroDia: 13, sitioHorario: 13, detalle: 11 };
 
+// Dibuja una hoja del calendario (semanas x días) con la paleta dada.
+function construirHojaCalendario(wb, nombreHoja, paleta, mes, turnosDelMes, asignaciones, nombreDe) {
   const turnosPorFecha = {};
   turnosDelMes.forEach((t) => {
     if (!turnosPorFecha[t.fecha]) turnosPorFecha[t.fecha] = [];
@@ -1322,88 +951,93 @@ async function exportarCalendarioExcel(mes, turnosDelMes, asignacion, nombreDe, 
 
   const celdas = construirCeldas(mes);
   const hoy = new Date().toISOString().slice(0, 10);
+  const ANCHO_COL = 34; // caracteres aprox. por columna (más ancha para que quepa la letra grande)
 
-  const wb = new window.ExcelJS.Workbook();
-  wb.creator = "Asignador de turnos";
-  const nombreHoja = (formatMesLargo(mes) || "Calendario").slice(0, 31);
-  const ws = wb.addWorksheet(nombreHoja, { views: [{ showGridLines: false }] });
-  ws.columns = DIAS.map(() => ({ width: 24 }));
+  const ws = wb.addWorksheet(nombreHoja.slice(0, 31), { views: [{ showGridLines: false }] });
+  ws.columns = DIAS.map(() => ({ width: ANCHO_COL }));
 
   // Fila 1: título del mes
   ws.mergeCells(1, 1, 1, 7);
   const titulo = ws.getCell(1, 1);
   titulo.value = `Calendario de turnos — ${formatMesLargo(mes)}`;
-  titulo.font = { bold: true, size: 14, color: { argb: COLOR_TEXTO }, name: "Calibri" };
+  titulo.font = { bold: true, size: EXCEL_TAM.titulo, color: { argb: paleta.texto }, name: "Calibri" };
   titulo.alignment = { horizontal: "center", vertical: "middle" };
-  titulo.fill = { type: "pattern", pattern: "solid", fgColor: { argb: COLOR_TITULO } };
-  ws.getRow(1).height = 28;
+  titulo.fill = { type: "pattern", pattern: "solid", fgColor: { argb: paleta.titulo } };
+  ws.getRow(1).height = 32;
 
   // Fila 2: cabecera con los días de la semana
   const filaCabecera = ws.getRow(2);
   DIAS.forEach((d, i) => {
     const c = filaCabecera.getCell(i + 1);
     c.value = d;
-    c.font = { bold: true, size: 10, color: { argb: COLOR_MUTED }, name: "Calibri" };
+    c.font = { bold: true, size: EXCEL_TAM.cabeceraDia, color: { argb: paleta.texto }, name: "Calibri" };
     c.alignment = { horizontal: "center", vertical: "middle" };
-    c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: COLOR_CABECERA } };
+    c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: paleta.cabecera } };
   });
-  filaCabecera.height = 18;
+  filaCabecera.height = 22;
 
-  const bordeFino = { style: "thin", color: { argb: COLOR_BORDE } };
+  const bordeFino = { style: "thin", color: { argb: paleta.borde } };
   const semanas = [];
   for (let i = 0; i < celdas.length; i += 7) semanas.push(celdas.slice(i, i + 7));
 
-  // Estima cuántas líneas ocupa un texto al hacer wrap en una columna de ancho 24 (~26 caracteres a 9pt)
-  const CHARS_POR_LINEA = 26;
-  const lineasDe = (texto) => Math.max(1, Math.ceil(texto.length / CHARS_POR_LINEA));
+  // Estimación de líneas que ocupa un texto al envolverse dentro de la columna.
+  const lineasDe = (texto, tam) => {
+    const charsPorLinea = Math.max(8, Math.floor(ANCHO_COL * 11 / tam));
+    return Math.max(1, Math.ceil(texto.length / charsPorLinea));
+  };
 
   let filaActual = 3;
   semanas.forEach((semana) => {
     const fila = ws.getRow(filaActual);
-    let maxLineas = 2;
+    let alturaMax = 24;
     semana.forEach((c, colIdx) => {
       const celda = fila.getCell(colIdx + 1);
       celda.alignment = { vertical: "top", horizontal: "left", wrapText: true };
       celda.border = { top: bordeFino, left: bordeFino, bottom: bordeFino, right: bordeFino };
-      celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: COLOR_FONDO } };
+      celda.fill = { type: "pattern", pattern: "solid", fgColor: { argb: paleta.fondo } };
       if (!c) return;
 
       const esHoy = c.fecha === hoy;
-      const runs = [{ text: `${c.dia}\n`, font: { bold: true, size: 10, name: "Calibri", color: { argb: esHoy ? COLOR_ACCENT : COLOR_TEXTO } } }];
-      let lineas = 1; // línea del número de día
+      const runs = [{ text: `${c.dia}\n`, font: { bold: true, size: EXCEL_TAM.numeroDia, name: "Calibri", color: { argb: esHoy ? paleta.accent : paleta.texto } } }];
+      let altura = EXCEL_TAM.numeroDia * 1.45;
       const turnosDia = turnosPorFecha[c.fecha] || [];
-      turnosDia.forEach((t, idx) => {
-        const r = asignacion ? asignacion.resultados[t.id] : null;
-        const pairManual = asignacionManual[t.id] || null;
-        const pair = pairManual || r?.pair || null;
+      turnosDia.forEach((t) => {
+        const ids = asignaciones[t.id] || [];
         const encabezado = `${t.inicio} · ${t.sitio || "Sitio"}`;
-        const colorEstado = pair ? (pairManual ? COLOR_ACCENT : COLOR_OK) : asignacion ? COLOR_WARN : COLOR_MUTED;
-
-        // Igual que en la app: cabecera coloreada por estado, nombres en color normal,
-        // y "Sin asignar" (sin el motivo largo) cuando no hay pareja.
-        let detalle = null;
-        let colorDetalle = COLOR_TEXTO;
-        if (pair) {
-          detalle = `${nombreDe(pair[0])} · ${nombreDe(pair[1])}${pairManual ? " ✎" : ""}`;
-        } else if (asignacion) {
-          detalle = "Sin asignar";
-          colorDetalle = COLOR_WARN;
-        }
-
-        const separador = idx < turnosDia.length - 1 ? "\n" : "";
-        runs.push({ text: `${encabezado}\n`, font: { bold: true, size: 9, name: "Calibri", color: { argb: colorEstado } } });
-        lineas += lineasDe(encabezado);
-        if (detalle) {
-          runs.push({ text: `${detalle}${separador}`, font: { size: 9, name: "Calibri", color: { argb: colorDetalle } } });
-          lineas += lineasDe(detalle);
-        }
+        const detalle = ids.length === 2 ? ids.map(nombreDe).join(" · ")
+          : ids.length === 1 ? `${nombreDe(ids[0])} · falta pareja` : "Sin asignar";
+        const color = ids.length === 2 ? paleta.ok : ids.length === 1 ? paleta.accent : paleta.muted;
+        runs.push({ text: `${encabezado}\n`, font: { bold: true, size: EXCEL_TAM.sitioHorario, name: "Calibri", color: { argb: paleta.texto } } });
+        runs.push({ text: `${detalle}\n`, font: { bold: true, size: EXCEL_TAM.detalle, name: "Calibri", color: { argb: color } } });
+        altura += lineasDe(encabezado, EXCEL_TAM.sitioHorario) * EXCEL_TAM.sitioHorario * 1.4
+          + lineasDe(detalle, EXCEL_TAM.detalle) * EXCEL_TAM.detalle * 1.4;
       });
       celda.value = { richText: runs };
-      maxLineas = Math.max(maxLineas, lineas);
+      alturaMax = Math.max(alturaMax, altura + 6);
     });
-    fila.height = Math.min(409, Math.max(18, maxLineas * 13 + 6)); // 409 es el máximo de Excel
+    fila.height = Math.min(409, alturaMax); // 409 es el máximo de altura de fila en Excel
     filaActual++;
   });
+
+  return ws;
+}
+
+// Construye y descarga un archivo .xlsx con el mismo aspecto que la pestaña Calendario de la app:
+// una cuadrícula de semanas (filas) x días (columnas), con el número de cada día y, debajo, los turnos
+// de esa fecha coloreados según su estado (verde = pareja completa, ámbar = falta pareja, gris = sin asignar).
+// El libro incluye DOS hojas con el mismo contenido: una en modo claro y otra en modo oscuro.
+async function exportarCalendarioExcel(mes, turnosDelMes, asignaciones, nombreDe) {
+  if (!window.ExcelJS) {
+    alert("No se pudo cargar el motor de Excel (revisa tu conexión a internet) e inténtalo de nuevo.");
+    return;
+  }
+
+  const wb = new window.ExcelJS.Workbook();
+  wb.creator = "Asignador de turnos";
+  const base = formatMesLargo(mes) || "Calendario";
+
+  construirHojaCalendario(wb, `${base} claro`, EXCEL_PALETA_CLARA, mes, turnosDelMes, asignaciones, nombreDe);
+  construirHojaCalendario(wb, `${base} oscuro`, EXCEL_PALETA_OSCURA, mes, turnosDelMes, asignaciones, nombreDe);
 
   const buffer = await wb.xlsx.writeBuffer();
   const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
@@ -1417,7 +1051,7 @@ async function exportarCalendarioExcel(mes, turnosDelMes, asignacion, nombreDe, 
   URL.revokeObjectURL(url);
 }
 
-function CalendarioTab({ mes, setMes, turnosDelMes, asignacion, nombreDe, historial, asignacionManual = {} }) {
+function CalendarioTab({ mes, setMes, turnosDelMes, asignaciones, nombreDe }) {
   const [exportando, setExportando] = useState(false);
   const turnosPorFecha = useMemo(() => {
     const map = {};
@@ -1431,12 +1065,12 @@ function CalendarioTab({ mes, setMes, turnosDelMes, asignacion, nombreDe, histor
 
   const celdas = useMemo(() => construirCeldas(mes), [mes]);
   const hoy = new Date().toISOString().slice(0, 10);
-  const mesesConDatos = Object.keys(historial).filter((m) => historial[m]?.turnosDelMes?.length).sort();
+  const mesesConDatos = Array.from(new Set(Object.keys(asignaciones).map((k) => k.split("|")[1].slice(0, 7)))).sort();
 
   const manejarExportar = async () => {
     setExportando(true);
     try {
-      await exportarCalendarioExcel(mes, turnosDelMes, asignacion, nombreDe, asignacionManual);
+      await exportarCalendarioExcel(mes, turnosDelMes, asignaciones, nombreDe);
     } catch (e) {
       alert("No se pudo generar el Excel. Inténtalo de nuevo.");
     } finally {
@@ -1450,11 +1084,11 @@ function CalendarioTab({ mes, setMes, turnosDelMes, asignacion, nombreDe, histor
         <div>
           <div className="at-display" style={{ fontSize: "16px", fontWeight: 700, textTransform: "capitalize" }}>{formatMesLargo(mes)}</div>
           <div style={{ fontSize: "11.5px", color: tokens.muted, marginTop: "2px" }}>
-            {asignacion ? "Asignación grabada para este mes" : turnosDelMes.length > 0 ? "Turnos generados, falta asignar" : "Sin turnos generados para este mes"}
+            {`${turnosDelMes.filter((t) => asignaciones[t.id]?.length === 2).length} de ${turnosDelMes.length} turnos con pareja completa`}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <button className="at-btn" onClick={manejarExportar} disabled={turnosDelMes.length === 0 || exportando} title="Exportar a Excel en vista calendario" style={{
+          <button className="at-btn" onClick={manejarExportar} disabled={turnosDelMes.length === 0 || exportando} title="Exportar a Excel en vista calendario (dos hojas: modo claro y modo oscuro)" style={{
             display: "flex", alignItems: "center", gap: "6px",
             background: turnosDelMes.length ? tokens.accent2 : tokens.surfaceAlt, border: "none", borderRadius: "8px",
             padding: "9px 14px", color: turnosDelMes.length ? "#04211d" : tokens.muted, fontSize: "13px", fontWeight: 700,
@@ -1462,7 +1096,7 @@ function CalendarioTab({ mes, setMes, turnosDelMes, asignacion, nombreDe, histor
           }}>
             <Download size={14} /> {exportando ? "Generando…" : "Exportar a Excel"}
           </button>
-          <input className="at-input at-mono" type="month" value={mes} onChange={(e) => setMes(e.target.value)} />
+          <input className="at-input at-mono" type="month" value={mes} onChange={(e) => e.target.value && setMes(e.target.value)} />
         </div>
       </div>
         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "16px" }}>
@@ -1473,14 +1107,14 @@ function CalendarioTab({ mes, setMes, turnosDelMes, asignacion, nombreDe, histor
               background: m === mes ? "rgba(226,166,63,0.15)" : tokens.surfaceAlt,
               color: m === mes ? tokens.accent : tokens.muted,
             }}>
-              {formatMesLargo(m)}{historial[m]?.asignacion ? " ✓" : ""}
+              {formatMesLargo(m)}
             </div>
           ))}
         </div>
 
       {turnosDelMes.length === 0 ? (
         <div style={{ color: tokens.muted, fontSize: "13px" }}>
-          Ve a la pestaña Asignación, elige este mes y genera los turnos para poder verlos aquí.
+          Define turnos en la pestaña Plantillas para verlos aquí.
         </div>
       ) : (
         <>
@@ -1501,21 +1135,18 @@ function CalendarioTab({ mes, setMes, turnosDelMes, asignacion, nombreDe, histor
                 }}>
                   <div className="at-mono" style={{ fontSize: "10px", color: esHoy ? tokens.accent : tokens.muted }}>{c.dia}</div>
                   {turnosDia.map((t) => {
-                    const r = asignacion ? asignacion.resultados[t.id] : null;
-                    const pairManual = asignacionManual[t.id] || null;
-                    const pair = pairManual || r?.pair || null;
+                    const ids = asignaciones[t.id] || [];
+                    const completo = ids.length === 2;
                     return (
                       <div key={t.id} title={`${t.sitio} ${t.inicio}–${t.fin}`} style={{
                         fontSize: "8.5px", lineHeight: 1.35, borderRadius: "4px", padding: "2px 4px",
-                        background: pair ? (pairManual ? "rgba(226,166,63,0.16)" : "rgba(73,179,166,0.14)") : asignacion ? "rgba(217,97,79,0.14)" : tokens.surfaceAlt,
-                        color: pair ? (pairManual ? tokens.accent : tokens.accent2) : asignacion ? tokens.warn : tokens.muted,
+                        background: completo ? "rgba(73,179,166,0.14)" : ids.length ? "rgba(226,166,63,0.16)" : tokens.surfaceAlt,
+                        color: completo ? tokens.accent2 : ids.length ? tokens.accent : tokens.muted,
                       }}>
                         <div className="at-mono" style={{ fontWeight: 600 }}>{t.inicio} · {t.sitio}</div>
-                        {pair ? (
-                          <div style={{ color: tokens.text }}>{nombreDe(pair[0])} · {nombreDe(pair[1])}{pairManual ? " ✎" : ""}</div>
-                        ) : asignacion ? (
-                          <div>Sin asignar</div>
-                        ) : null}
+                        {ids.length > 0 && (
+                          <div style={{ color: tokens.text }}>{ids.map(nombreDe).join(" · ")}{completo ? "" : " · falta pareja"}</div>
+                        )}
                       </div>
                     );
                   })}
