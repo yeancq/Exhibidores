@@ -289,19 +289,6 @@ function AsignadorTurnos() {
   const updateParticipante = (id, field, value) => {
     setParticipantes((ps) => ps.map((p) => (p.id === id ? { ...p, [field]: value } : p)));
   };
-  // Guarda las fechas específicas (dentro de una plantilla recurrente) en las que una persona puede
-  // ser asignada. Un array vacío o ausente significa "sin restricción" (disponible todas las semanas,
-  // el comportamiento de siempre). No toca ningún otro parámetro de la persona.
-  const setFechasTurno = (participanteId, turnoId, fechas) => {
-    setParticipantes((ps) => ps.map((p) => {
-      if (p.id !== participanteId) return p;
-      const fechasPorTurno = { ...(p.fechasPorTurno || {}) };
-      if (!fechas || fechas.length === 0) delete fechasPorTurno[turnoId];
-      else fechasPorTurno[turnoId] = fechas;
-      return { ...p, fechasPorTurno };
-    }));
-  };
-
   const addAusencia = (id) => {
     setParticipantes((ps) => ps.map((p) => (p.id === id ? { ...p, ausencias: [...(p.ausencias || []), { desde: "", hasta: "" }] } : p)));
   };
@@ -468,7 +455,7 @@ function AsignadorTurnos() {
             nombreNuevo={nombreNuevo} setNombreNuevo={setNombreNuevo}
             addParticipante={addParticipante} removeParticipante={removeParticipante}
             toggleDisponibilidad={toggleDisponibilidad} updateParticipante={updateParticipante}
-            asignaciones={asignaciones} asignar={asignar} quitarAsignacion={quitarAsignacion} nombreDe={nombreDe} setFechasTurno={setFechasTurno}
+            asignaciones={asignaciones} asignar={asignar} quitarAsignacion={quitarAsignacion} nombreDe={nombreDe}
             addAusencia={addAusencia} updateAusencia={updateAusencia} removeAusencia={removeAusencia}
           />
         )}
@@ -519,77 +506,7 @@ function normalizarTexto(s) {
   return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 }
 
-// Pequeño calendario mensual para elegir, dentro de una plantilla recurrente (p. ej. "Sáb 11:00–13:00"),
-// las fechas concretas en las que una persona puede ser asignada. Solo se pueden marcar los días que
-// coinciden con el día de la semana de la plantilla (los demás salen atenuados). Si no hay ninguna fecha
-// marcada, no hay restricción: la persona sigue disponible todas las semanas, como antes.
-function SelectorFechasTurno({ turnoDia, fechasSeleccionadas, onChange, mesInicial }) {
-  const [mesVista, setMesVista] = useState(mesInicial);
-  const celdas = useMemo(() => construirCeldas(mesVista), [mesVista]);
-  const seleccionadas = new Set(fechasSeleccionadas || []);
-
-  const cambiarMes = (delta) => {
-    const [y, m] = mesVista.split("-").map((n) => parseInt(n, 10));
-    const d = new Date(y, m - 1 + delta, 1);
-    setMesVista(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
-  };
-
-  const toggleFecha = (fecha) => {
-    const nuevas = new Set(seleccionadas);
-    if (nuevas.has(fecha)) nuevas.delete(fecha); else nuevas.add(fecha);
-    onChange(Array.from(nuevas));
-  };
-
-  return (
-    <div style={{
-      marginTop: "6px", padding: "10px", borderRadius: "8px",
-      border: `1px solid ${tokens.border}`, background: tokens.surfaceAlt, maxWidth: "280px",
-    }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-        <button className="at-btn" onClick={() => cambiarMes(-1)} style={{ background: "transparent", border: `1px solid ${tokens.border}`, borderRadius: "4px", color: tokens.muted, width: "20px", height: "20px", fontSize: "11px", cursor: "pointer" }}>‹</button>
-        <span className="at-mono" style={{ fontSize: "11px", color: tokens.text, textTransform: "capitalize" }}>{formatMesLargo(mesVista)}</span>
-        <button className="at-btn" onClick={() => cambiarMes(1)} style={{ background: "transparent", border: `1px solid ${tokens.border}`, borderRadius: "4px", color: tokens.muted, width: "20px", height: "20px", fontSize: "11px", cursor: "pointer" }}>›</button>
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: "3px", marginBottom: "3px" }}>
-        {DIAS.map((d) => (
-          <div key={d} className="at-mono" style={{ fontSize: "8.5px", color: tokens.muted, textAlign: "center" }}>{d[0]}</div>
-        ))}
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: "3px" }}>
-        {celdas.map((c, i) => {
-          if (!c) return <div key={i} />;
-          const diaAbrev = DIAS[(new Date(c.fecha + "T00:00:00").getDay() + 6) % 7];
-          const esDelTurno = diaAbrev === turnoDia;
-          const sel = seleccionadas.has(c.fecha);
-          return (
-            <div key={i} className={esDelTurno ? "at-chip" : ""} onClick={() => esDelTurno && toggleFecha(c.fecha)} style={{
-              textAlign: "center", fontSize: "10px", padding: "4px 0", borderRadius: "4px",
-              cursor: esDelTurno ? "pointer" : "default",
-              opacity: esDelTurno ? 1 : 0.28,
-              border: `1px solid ${sel ? tokens.accent : "transparent"}`,
-              background: sel ? "rgba(226,166,63,0.2)" : "transparent",
-              color: sel ? tokens.accent : tokens.text,
-              fontWeight: sel ? 700 : 400,
-            }}>
-              {c.dia}
-            </div>
-          );
-        })}
-      </div>
-      <div style={{ marginTop: "8px", fontSize: "10.5px", color: tokens.muted, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-        <span>{seleccionadas.size === 0 ? "Sin restricción: todas las semanas" : `${seleccionadas.size} fecha${seleccionadas.size === 1 ? "" : "s"} marcada${seleccionadas.size === 1 ? "" : "s"}`}</span>
-        {seleccionadas.size > 0 && (
-          <button className="at-btn" onClick={() => onChange([])} style={{ background: "transparent", border: "none", color: tokens.warn, fontSize: "10.5px", cursor: "pointer", textDecoration: "underline", padding: 0 }}>
-            Quitar
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ParticipantesTab({ participantes, turnos, porDia, mes, setMes, nombreNuevo, setNombreNuevo, addParticipante, removeParticipante, toggleDisponibilidad, updateParticipante, asignaciones, asignar, quitarAsignacion, nombreDe, setFechasTurno, addAusencia, updateAusencia, removeAusencia }) {
-  const [fechasAbiertoPara, setFechasAbiertoPara] = useState(null); // `${participanteId}:${turnoId}` o null
+function ParticipantesTab({ participantes, turnos, porDia, mes, setMes, nombreNuevo, setNombreNuevo, addParticipante, removeParticipante, toggleDisponibilidad, updateParticipante, asignaciones, asignar, quitarAsignacion, nombreDe,  addAusencia, updateAusencia, removeAusencia }) {
   const [busqueda, setBusqueda] = useState("");
   const [datosAbiertoPara, setDatosAbiertoPara] = useState(null);
   const busquedaNorm = normalizarTexto(busqueda.trim());
@@ -680,11 +597,23 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, setMes, nombreNu
               </button>
             </div>
 
-            <AsignacionesPersona key={mes} mes={mes} p={p} participantes={participantes} plantillas={turnos} asignaciones={asignaciones}
-              asignar={asignar} quitarAsignacion={quitarAsignacion} nombreDe={nombreDe} />
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "12px" }}>
+              {DIAS.filter((d) => porDia[d]?.length).map((d) => (
+                <div key={d}>
+                  <span className="at-mono" style={{ fontSize: "10.5px", color: tokens.muted }}>{d}</span>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "3px" }}>
+                    {porDia[d].map((t) => (
+                      <LineaTurno key={`${t.id}:${mes}`} mes={mes} p={p} plantilla={t} plantillas={turnos} participantes={participantes}
+                        asignaciones={asignaciones} asignar={asignar} quitarAsignacion={quitarAsignacion} nombreDe={nombreDe}
+                        toggleDisponibilidad={toggleDisponibilidad} />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
 
             <button className="at-btn" onClick={() => setDatosAbiertoPara(datosAbiertoPara === p.id ? null : p.id)} style={{ background: "transparent", border: "none", padding: 0, color: tokens.muted, fontSize: "11.5px", textDecoration: "underline" }}>
-              {datosAbiertoPara === p.id ? "Ocultar datos y ausencias" : "Datos, disponibilidad y ausencias"}
+              {datosAbiertoPara === p.id ? "Ocultar datos y ausencias" : "Datos y ausencias"}
             </button>
 
             {datosAbiertoPara === p.id && (
@@ -706,64 +635,6 @@ function ParticipantesTab({ participantes, turnos, porDia, mes, setMes, nombreNu
                 ))}
               </select>
             </div>
-
-            {turnos.length > 0 && (
-              <div style={{ marginBottom: "12px" }}>
-                <div style={{ fontSize: "11.5px", color: tokens.muted, marginBottom: "6px" }}>
-                  Disponibilidad por turno
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                  {DIAS.filter((d) => porDia[d]?.length).map((d) => (
-                    <div key={d}>
-                      <span className="at-mono" style={{ fontSize: "10.5px", color: tokens.muted }}>{d}</span>
-                      <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "3px" }}>
-                        {porDia[d].map((t) => {
-                          const on = !!p.disponibilidad[t.id];
-                          const fechasEspecificas = (p.fechasPorTurno && p.fechasPorTurno[t.id]) || [];
-                          const claveAbierto = `${p.id}:${t.id}`;
-                          const abierto = fechasAbiertoPara === claveAbierto;
-                          return (
-                            <div key={t.id} style={{ display: "flex", flexDirection: "column" }}>
-                              <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                                <div className="at-chip at-mono" onClick={() => toggleDisponibilidad(p.id, t.id)} style={{
-                                  fontSize: "10.5px", padding: "4px 8px", borderRadius: "5px",
-                                  border: `1px solid ${on ? tokens.accent : tokens.border}`,
-                                  background: on ? "rgba(226,166,63,0.15)" : tokens.surfaceAlt,
-                                  color: on ? tokens.accent : tokens.muted,
-                                }}>
-                                  {t.sitio || "Sitio"} {t.inicio}–{t.fin}
-                                </div>
-                                {on && (
-                                  <>
-                                    <button className="at-btn at-mono" onClick={() => setFechasAbiertoPara(abierto ? null : claveAbierto)} title="Elegir fechas específicas para este turno" style={{
-                                      display: "flex", alignItems: "center", gap: "4px",
-                                      background: fechasEspecificas.length ? "rgba(226,166,63,0.15)" : "transparent",
-                                      border: `1px solid ${fechasEspecificas.length ? tokens.accent : tokens.border}`,
-                                      borderRadius: "5px", padding: "3px 7px", fontSize: "10px",
-                                      color: fechasEspecificas.length ? tokens.accent : tokens.muted, cursor: "pointer",
-                                    }}>
-                                      <CalendarClock size={11} /> Fechas{fechasEspecificas.length ? ` (${fechasEspecificas.length})` : ""}
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                              {on && abierto && (
-                                <SelectorFechasTurno
-                                  turnoDia={t.dia}
-                                  fechasSeleccionadas={fechasEspecificas}
-                                  onChange={(fechas) => setFechasTurno(p.id, t.id, fechas)}
-                                  mesInicial={mes}
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: tokens.muted, marginBottom: "6px" }}>
@@ -802,101 +673,90 @@ function formatFechaLarga(fecha, dia) {
   return `${dia} ${d}/${m}/${y}`;
 }
 
-// Asignaciones de una persona: lista las que tiene y permite añadir otra. En cuanto están elegidos
-// turno y acompañante, se guarda sola.
-function AsignacionesPersona({ mes, p, participantes, plantillas, asignaciones, asignar, quitarAsignacion, nombreDe }) {
-  const [abierto, setAbierto] = useState(false);
-  const [turnoId, setTurnoId] = useState("");
+// Una línea por turno semanal: disponibilidad, fecha del mes y acompañante. Al elegir el acompañante
+// se guarda, y la asignación aparece en la ficha de ambos y en el calendario.
+function LineaTurno({ mes, p, plantilla, plantillas, participantes, asignaciones, asignar, quitarAsignacion, nombreDe, toggleDisponibilidad }) {
+  const [fecha, setFecha] = useState("");
   const [aviso, setAviso] = useState("");
-
-  const mias = Object.entries(asignaciones)
-    .filter(([, ids]) => ids.includes(p.id))
-    .map(([id]) => turnosDeFecha(plantillas, id.split("|")[1]).find((t) => t.id === id))
-    .filter((t) => t && t.fecha.startsWith(mes))
-    .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.inicio.localeCompare(b.inicio));
-
-  const turnosMes = generarTurnosMes(plantillas, mes);
-  const fecha = turnoId.split("|")[1] || "";
-  const opciones = turnosDeFecha(plantillas, fecha);
-  const turno = opciones.find((t) => t.id === turnoId);
+  const on = !!p.disponibilidad[plantilla.id];
+  const turnosLinea = generarTurnosMes([plantilla], mes);
+  const mias = turnosLinea.filter((t) => (asignaciones[t.id] || []).includes(p.id));
+  const turno = turnosLinea.find((t) => t.fecha === fecha);
   const enTurno = turno ? asignaciones[turno.id] || [] : [];
   const otros = enTurno.filter((id) => id !== p.id);
+  const lleno = enTurno.length >= 2;
 
   // Motivo por el que alguien no puede ir a este turno (o "" si puede).
   const impedimento = (persona) => {
     if (estaAusenteEnFecha(persona, turno.fecha)) return "ausente";
-    const choque = opciones.some((t) => t.id !== turno.id && t.inicio < turno.fin && turno.inicio < t.fin
-      && (asignaciones[t.id] || []).includes(persona.id));
+    const choque = turnosDeFecha(plantillas, turno.fecha).some((t) => t.id !== turno.id && t.inicio < turno.fin
+      && turno.inicio < t.fin && (asignaciones[t.id] || []).includes(persona.id));
     return choque ? "ya tiene otro turno a esa hora" : "";
   };
-  const yaLleno = turno && (enTurno.length >= 2);
   const miImpedimento = turno && !enTurno.includes(p.id) ? impedimento(p) : "";
 
   const guardar = (parejaId) => {
     const ids = parejaId === "sola" ? [p.id] : [p.id, parejaId];
     asignar(turno.id, ids);
     const delMes = (id) => Object.entries(asignaciones)
-      .filter(([k, v]) => k !== turno.id && k.split("|")[1].slice(0, 7) === turno.fecha.slice(0, 7) && v.includes(id)).length + 1;
+      .filter(([k, v]) => k !== turno.id && k.split("|")[1].slice(0, 7) === mes && v.includes(id)).length + 1;
     const excedidos = ids.map((id) => participantes.find((x) => x.id === id))
       .filter((x) => x && delMes(x.id) > (x.maxTurnosMes ?? 4)).map((x) => x.nombre);
-    setAviso(excedidos.length ? `Guardado. Ojo: supera su máximo mensual: ${excedidos.join(", ")}.` : "Guardado.");
-    setTurnoId("");
+    setAviso(excedidos.length ? `Guardado. Ojo: supera su máximo mensual: ${excedidos.join(", ")}.` : "");
+    setFecha("");
   };
 
+  const estiloSelect = { fontSize: "11px", padding: "3px 6px", maxWidth: "100%" };
+
   return (
-    <div style={{ marginBottom: "12px" }}>
-      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-        {mias.map((t) => {
-          const pareja = asignaciones[t.id].filter((id) => id !== p.id);
-          return (
-            <div key={t.id} style={{ display: "flex", gap: "8px", alignItems: "center", fontSize: "12px", padding: "5px 8px", borderRadius: "6px", background: tokens.surfaceAlt }}>
-              <span style={{ flex: 1 }}>
-                {formatFechaLarga(t.fecha, t.dia)} · {t.inicio}–{t.fin} · {t.sitio || "Sitio"} ·{" "}
-                <strong>{pareja.length ? `con ${nombreDe(pareja[0])}` : "falta pareja"}</strong>
-              </span>
-              <button className="at-btn" title="Quitar asignación" onClick={() => {
-                if (confirm(`¿Quitar la asignación de ${asignaciones[t.id].map(nombreDe).join(" y ")} del ${formatFechaLarga(t.fecha, t.dia)}?`)) quitarAsignacion(t.id);
-              }} style={{ background: "transparent", border: "none", color: tokens.warn, display: "flex" }}>
-                <Trash2 size={13} />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      <button className="at-btn" onClick={() => { setAbierto(!abierto); setAviso(""); }} style={{ margin: "6px 0", display: "flex", alignItems: "center", gap: "6px", background: tokens.surfaceAlt, border: `1px dashed ${tokens.border}`, borderRadius: "6px", padding: "6px 10px", color: tokens.accent, fontSize: "12px", fontWeight: 600 }}>
-        <Plus size={12} /> {abierto ? "Cerrar" : "Añadir asignación"}
-      </button>
-
-      {abierto && (
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-          <select className="at-select" aria-label="Turno" style={{ maxWidth: "100%" }} value={turnoId} onChange={(e) => { setTurnoId(e.target.value); setAviso(""); }}>
-            <option value="">Elige turno</option>
-            {turnosMes.map((t) => (
-              <option key={t.id} value={t.id}>{t.dia} {Number(t.fecha.slice(8))} · {t.sitio || "Sitio"} · {t.inicio}{(asignaciones[t.id] || []).length >= 2 ? " (completo)" : ""}</option>
-            ))}
-          </select>
-          {turno && yaLleno && (
-            <span style={{ fontSize: "12px", color: tokens.warn }}>
-              Turno completo: {enTurno.map(nombreDe).join(" y ")}.
-            </span>
-          )}
-          {miImpedimento && !yaLleno && (
-            <span style={{ fontSize: "12px", color: tokens.warn }}>{p.nombre}: {miImpedimento}.</span>
-          )}
-          {turno && !yaLleno && !miImpedimento && (
-            <select className="at-select" style={{ maxWidth: "100%" }} value="" onChange={(e) => e.target.value && guardar(e.target.value)}>
-              <option value="">Elige acompañante</option>
-              {otros.length === 0 && <option value="sola">Sin pareja todavía</option>}
+    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+      <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+        <div className="at-chip at-mono" onClick={() => toggleDisponibilidad(p.id, plantilla.id)} style={{
+          fontSize: "10.5px", padding: "4px 8px", borderRadius: "5px",
+          border: `1px solid ${on ? tokens.accent : tokens.border}`,
+          background: on ? "rgba(226,166,63,0.15)" : tokens.surfaceAlt,
+          color: on ? tokens.accent : tokens.muted,
+        }}>
+          {plantilla.sitio || "Sitio"} {plantilla.inicio}–{plantilla.fin}
+        </div>
+        {on && (
+          <>
+            <select className="at-select" aria-label="Fecha" style={estiloSelect} value={fecha} onChange={(e) => { setFecha(e.target.value); setAviso(""); }}>
+              <option value="">Fecha</option>
+              {turnosLinea.map((t) => (
+                <option key={t.id} value={t.fecha}>{t.dia} {Number(t.fecha.slice(8))}{(asignaciones[t.id] || []).length >= 2 ? " (completo)" : ""}</option>
+              ))}
+            </select>
+            <select className="at-select" aria-label="Acompañante" style={estiloSelect} value="" disabled={!turno || lleno || !!miImpedimento}
+              onChange={(e) => e.target.value && guardar(e.target.value)}>
+              <option value="">Acompañante</option>
+              {turno && otros.length === 0 && <option value="sola">Sin acompañante todavía</option>}
               {participantes.filter((x) => x.id !== p.id && (otros.length === 0 || otros.includes(x.id))).map((x) => {
-                const motivo = otros.includes(x.id) ? "" : impedimento(x);
+                const motivo = !turno || otros.includes(x.id) ? "" : impedimento(x);
                 return <option key={x.id} value={x.id} disabled={!!motivo}>{x.nombre}{motivo ? ` (${motivo})` : ""}</option>;
               })}
             </select>
-          )}
-        </div>
-      )}
-      {aviso && <div style={{ fontSize: "11.5px", color: tokens.accent2 }}>{aviso}</div>}
+          </>
+        )}
+      </div>
+      {turno && lleno && <div style={{ fontSize: "11.5px", color: tokens.warn }}>Turno completo: {enTurno.map(nombreDe).join(" y ")}.</div>}
+      {turno && !lleno && miImpedimento && <div style={{ fontSize: "11.5px", color: tokens.warn }}>{p.nombre}: {miImpedimento}.</div>}
+      {mias.map((t) => {
+        const pareja = asignaciones[t.id].filter((id) => id !== p.id);
+        return (
+          <div key={t.id} style={{ display: "flex", gap: "8px", alignItems: "center", fontSize: "12px", padding: "5px 8px", borderRadius: "6px", background: tokens.surfaceAlt }}>
+            <span style={{ flex: 1 }}>
+              {formatFechaLarga(t.fecha, t.dia)} · <strong>{pareja.length ? `con ${nombreDe(pareja[0])}` : "falta acompañante"}</strong>
+            </span>
+            <button className="at-btn" title="Quitar asignación" onClick={() => {
+              if (confirm(`¿Quitar la asignación de ${asignaciones[t.id].map(nombreDe).join(" y ")} del ${formatFechaLarga(t.fecha, t.dia)}?`)) quitarAsignacion(t.id);
+            }} style={{ background: "transparent", border: "none", color: tokens.warn, display: "flex" }}>
+              <Trash2 size={13} />
+            </button>
+          </div>
+        );
+      })}
+      {aviso && <div style={{ fontSize: "11.5px", color: tokens.warn }}>{aviso}</div>}
     </div>
   );
 }
